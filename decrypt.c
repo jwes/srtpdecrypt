@@ -66,14 +66,15 @@ unsigned char sequence_number[ 2 ];
 unsigned char ssrc[ 4 ];
 
 unsigned char *key_info;
-unsigned char key_info_base64decoded[ 30 ];
+unsigned char key_info_base64decoded[ 46 ];
 int key_info_len;
 int key_info_len_base64decoded;
+int master_key_len;
 
-unsigned char master_key[ 16 ];
+unsigned char master_key[ 32 ];
 unsigned char master_salt[ 14 ];
 
-unsigned char cipher_key[ 16 ];
+unsigned char cipher_key[ 32 ];
 unsigned char cipher_salt[ 14 ];
 
 unsigned char temp[ 16 ];
@@ -88,9 +89,19 @@ int first_packet_found = 0;
 
 
 key_info_len = hex_decode( key, &key_info );
-if ( !( key_info_len == 40 ) )
+/* AES_CM_128_HMAC_SHA1_80: 16 byte master key + 14 byte salt = 30 bytes = 40 base64 chars */
+/* AES_256_CM_HMAC_SHA1_80: 32 byte master key + 14 byte salt = 46 bytes = 64 base64 chars */
+if ( key_info_len == 40 )
 {
-fprintf( stderr, "Unsupported key info length: %d\n", key_info_len );
+master_key_len = 16;
+}
+else if ( key_info_len == 64 )
+{
+master_key_len = 32;
+}
+else
+{
+fprintf( stderr, "Unsupported key info length: %d (expected 40 for AES_CM_128_HMAC_SHA1_80 or 64 for AES_256_CM_HMAC_SHA1_80)\n", key_info_len );
 exit( -1 );
 }
 
@@ -101,26 +112,35 @@ fprintf( stderr, "Unsupported synchronization source identifier length: %d\n", c
 exit( -1 );
 }
 
-/* extract master key and master salt from key info */ 
-key_info_len_base64decoded = base64_decode( key_info, 40, key_info_base64decoded );
-memcpy( ( void * ) master_key, ( void * ) key_info_base64decoded, 16 ); 
+/* extract master key and master salt from key info */
+key_info_len_base64decoded = base64_decode( key_info, key_info_len, key_info_base64decoded );
+memcpy( ( void * ) master_key, ( void * ) key_info_base64decoded, master_key_len );
 /* printf( "\nMaster Key:\t" );
-show_hex( master_key, 16 ); */
-memcpy( ( void * ) master_salt, ( void * ) ( key_info_base64decoded + 16 ), 14 );
-/* printf( "Master Salt:\t" ); 
+show_hex( master_key, master_key_len ); */
+memcpy( ( void * ) master_salt, ( void * ) ( key_info_base64decoded + master_key_len ), 14 );
+/* printf( "Master Salt:\t" );
 show_hex( master_salt, 14 ); */
 
 /* compute cipher key from master key and master salt according to RFC3711 */
+/* The KDF is AES in counter mode keyed with the master key. AES-128 needs one */
+/* 16 byte keystream block; AES-256 needs two (counter 0x0000 then 0x0001). */
 memcpy( ( void * ) (temp), ( void * ) master_salt, 14 );
 temp[ 14 ] = 0x00;
 temp[ 15 ] = 0x00;
-aes_block_encrypt( temp, cipher_key, master_key, 16 );
+aes_block_encrypt( temp, cipher_key, master_key, master_key_len );
+if ( master_key_len == 32 )
+{
+temp[ 15 ] = 0x01;
+aes_block_encrypt( temp, cipher_key + 16, master_key, master_key_len );
+}
 /* printf( "Cipher Key:\t" );
-show_hex( cipher_key, 16 ); */
+show_hex( cipher_key, master_key_len ); */
 
 /* compute cipher salt from master key and master salt according to RFC3711 */
+temp[ 14 ] = 0x00;
+temp[ 15 ] = 0x00;
 temp[7] ^= 0x02;
-aes_block_encrypt( temp, temp1, master_key, 16 );
+aes_block_encrypt( temp, temp1, master_key, master_key_len );
 memcpy( ( void * ) (cipher_salt), ( void * ) temp1, 14 );
 /* printf( "Cipher Salt:\t" );
 show_hex( cipher_salt, 14 );
@@ -168,7 +188,9 @@ while( ( ( res = pcap_next_ex( fp, &header, &pkt_data ) ) >= 0 ) && !first_packe
 		 ( ssrc[ 2 ] == cmdline_ssrc[ 2 ] ) &&
 		 ( ssrc[ 3 ] == cmdline_ssrc[ 3 ] ) &&
 	/* and is RTP Payload Type 0 (PCMU) or 8 (PCMA) or 9 (G.722) or 103 (SILK8000) or 104 (SILK16000)? */
-		 ( ( rtp_payload_type == 0 ) || ( rtp_payload_type == 8 ) || ( rtp_payload_type == 9 ) || ( rtp_payload_type == 103 ) || ( rtp_payload_type == 104 ) ) )
+		 ( ( rtp_payload_type == 0 ) || ( rtp_payload_type == 8 ) || ( rtp_payload_type == 9 ) || ( rtp_payload_type == 103 ) || ( rtp_payload_type == 104 ) ) &&
+	/* and does the packet actually carry payload? (caplen is unsigned, so cast to signed to detect runt packets) */
+		 ( ( ( int )header->caplen - rtp_offset - 12 - MKI_length - MAC_length ) > 0 ) )
 	{
 		/* First packet was found */
 		first_packet_found = 1;
@@ -228,7 +250,7 @@ while( ( ( res = pcap_next_ex( fp, &header, &pkt_data ) ) >= 0 ) && !first_packe
 		increment = 0x00; 
 		for( i = rtp_offset + 12; i < header->caplen - MKI_length - MAC_length; i = i + 16 ) {
 			counter[ 15 ] = increment;
-			aes_block_encrypt( counter, keystream, cipher_key, 16 );
+			aes_block_encrypt( counter, keystream, cipher_key, master_key_len );
 			bytes_to_decrypt = ( header->caplen - MKI_length - MAC_length - i < 16 ) ? header->caplen - MKI_length - MAC_length - i : 16;
 			memcpy( ( void * ) (temp), ( void * ) ( pkt_data + i ), bytes_to_decrypt );
 			xor( temp, keystream, bytes_to_decrypt );
@@ -276,7 +298,9 @@ while((res = pcap_next_ex( fp, &header, &pkt_data)) >= 0)
 		 ( ssrc[ 2 ] == cmdline_ssrc[ 2 ] ) &&
 		 ( ssrc[ 3 ] == cmdline_ssrc[ 3 ] ) &&
 	/* and is RTP Payload Type identical to the RTP Payload Type we found in the first packet? */
-		 ( rtp_payload_type == rtp_pt_found )
+		 ( rtp_payload_type == rtp_pt_found ) &&
+	/* and does the packet actually carry payload? (caplen is unsigned, so cast to signed to detect runt packets) */
+		 ( ( ( int )header->caplen - rtp_offset - 12 - MKI_length - MAC_length ) > 0 )
 		 )
 	{
 		printf( "*");
@@ -305,7 +329,7 @@ while((res = pcap_next_ex( fp, &header, &pkt_data)) >= 0)
 		increment = 0x00; 
 		for( i = rtp_offset + 12; i < header->caplen - MKI_length - MAC_length; i = i + 16 ) {
 			counter[ 15 ] = increment;
-			aes_block_encrypt( counter, keystream, cipher_key, 16 );
+			aes_block_encrypt( counter, keystream, cipher_key, master_key_len );
 			bytes_to_decrypt = ( header->caplen - MKI_length - MAC_length - i < 16 ) ? header->caplen - MKI_length - MAC_length - i : 16;
 			memcpy( ( void * ) (temp), ( void * ) ( pkt_data + i ), bytes_to_decrypt );
 			xor( temp, keystream, bytes_to_decrypt );

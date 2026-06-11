@@ -1,6 +1,6 @@
 To decrypt an SRTP Audio stream run
 
-srtpdecrypt decrypt <SSRC> <Key> <input_file>
+srtpdecrypt decrypt <SSRC> <Key> <input_file> [mki_length] [mac_length]
 
 Example:
 srtpdecrypt decrypt 0x4ebd56e3 fCaLYx1IEhD62eKqFIGOk1qykNikYcamkFVkde1b input.pcap
@@ -9,10 +9,24 @@ srtpdecrypt decrypt 0x4ebd56e3 fCaLYx1IEhD62eKqFIGOk1qykNikYcamkFVkde1b input.pc
 The input_file is the packet capture file that contains the audio stream. Note the input file has to be in tcpdump pcap format;
 pcapng format is not supported.
 
-The Key is the 40 byte string that contains the key material for the Audio stream encryption. Grab this key from a SIP trace or
-from a log file that contains SIP traffic. The key exchange in SIP traffic is defined in RFC4568,
-example: AES_CM_128_HMAC_SHA1_80 inline:fCaLYx1IEhD62eKqFIGOk1qykNikYcamkFVkde1b|2^31|1:1.
-Make sure you identify the correct key for the SRTP Audio stream that you want to decrypt.
+The Key is the base64 string that contains the key material for the Audio stream encryption. Grab this key from a SIP trace or
+from a log file that contains SIP traffic. The key exchange in SIP traffic is defined in RFC4568.
+Two crypto suites are supported and detected automatically from the key length:
+ - AES_CM_128_HMAC_SHA1_80: 40 character key, example
+   AES_CM_128_HMAC_SHA1_80 inline:fCaLYx1IEhD62eKqFIGOk1qykNikYcamkFVkde1b|2^31|1:1
+ - AES_256_CM_HMAC_SHA1_80: 64 character key, example
+   AES_256_CM_HMAC_SHA1_80 inline:JH1kYYi5DS43j0DY61LICcHWLrT6pYALdKi1+mzD3gpo2j65wkh0t9dlJbiJfA==
+Make sure you identify the correct key for the SRTP Audio stream that you want to decrypt. Each direction of a call (and each
+leg of a call that traverses a proxy/back-to-back user agent) is encrypted with its own key, so the key must match the SSRC
+you are decrypting. If the decrypted audio is white noise, you are almost certainly using a key that belongs to a different
+stream.
+
+
+The optional mki_length and mac_length arguments give the number of trailing bytes per packet that hold the Master Key
+Identifier and the authentication tag. These are stripped before decryption. The defaults are mki_length=0 (no MKI; this is
+the case when the SDP inline key has no |lifetime|MKI suffix) and mac_length=10 (the 80 bit tag of HMAC_SHA1_80). Use
+mac_length=4 for an HMAC_SHA1_32 suite. A wrong mki_length does not produce noise but truncates the last byte(s) of every
+frame, which can cause small audio glitches.
 
 The Synchronization source identifier (SSRC) uniquely identifies the source of a stream,
 see https://en.wikipedia.org/wiki/Real-time_Transport_Protocol. Identify the SSRC of the SRTP Audio stream

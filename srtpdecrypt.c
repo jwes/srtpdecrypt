@@ -20,6 +20,7 @@
 
 
 #include <string.h>
+#include <stdlib.h>
 #include "analyze.h"
 #include "decrypt.h"
 #include "extract.h"
@@ -68,11 +69,15 @@ if(!strcmp(argv[1], "analyze" ))
 if(!strcmp(argv[1], "decrypt" ))
 {
 	int r;
+	int mki_length = 0;  /* default: no MKI (RFC4568 inline key without |lifetime|MKI suffix) */
+	int mac_length = 10; /* default: HMAC_SHA1_80 authentication tag is 10 bytes (use 4 for _32) */
 	if ( argc < 5 ) {
 		usage ( argv[0] );
 		return -1;
 	}
-	r = decrypt( argv[2], argv[3], argv[4], 1, 10 ); /* MKI = 1, MAC length = 10 by default */
+	if ( argc >= 6 ) mki_length = atoi( argv[5] );
+	if ( argc >= 7 ) mac_length = atoi( argv[6] );
+	r = decrypt( argv[2], argv[3], argv[4], mki_length, mac_length );
 	return r;
 }
 if(!strcmp(argv[1], "extract" ))
